@@ -659,13 +659,10 @@
 
     ft.appendChild(el('span', 'grow'));
 
-    const srcText = entry.inLocal
-      ? '本地词库'
-      : entry.cnFrom === 'en'
-        ? 'Jisho · MyMemory'
-        : entry.cn
-          ? 'MyMemory'
-          : 'Jisho';
+    const srcText = entry.cnFrom === 'reference' ? '本地日中参考词库'
+      : entry.inLocal ? '本地词库'
+      : entry.cnFrom === 'en' ? '英文义项机译 · 仅供参考'
+      : entry.cn ? '日文机译 · 仅供参考' : 'Jisho 英文词义';
     ft.appendChild(el('span', 'src', srcText));
     card.appendChild(ft);
 

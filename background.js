@@ -3,15 +3,40 @@
  * 三层缓存避免重复请求，Jisho 与 MyMemory 均无需 API Key。
  */
 
-importScripts('dict-local.js');
+importScripts('dict-local.js', 'deck-reference.js');
 
 const LOCAL = self.__JP_LOCAL_DICT__ || Object.create(null);
+// 精确词形索引，不把相同读音的不同单词合并。仅后台加载，避免每个网页都重复载入。
+const REFERENCE = Object.create(null);
+for (const [level, rows] of Object.entries(globalThis.JLPT_REFERENCE_DECKS || {})) {
+  for (const row of rows) {
+    if (!row.word || !row.reading || !row.meaning) continue;
+    (REFERENCE[row.word] ||= []).push({...row, level});
+  }
+}
+function localMatch(word, reading = '') {
+  const own = LOCAL[word];
+  if (own && own.w === word && (!reading || own.r === reading)) {
+    return {w:own.w,r:own.r,cn:own.e,pos:localPosToZh(own.p),note:own.k,tag:own.u,level:own.s === 'n3' ? 'N3' : '',source:'local'};
+  }
+  const rows = (REFERENCE[word] || []).filter(x => !reading || x.reading === reading);
+  if (!rows.length || new Set(rows.map(x => x.reading + '|' + x.meaning)).size !== 1) return null;
+  const row = rows[0];
+  const pos = String(row.pos || '').replace(/名·他动3/g,'名詞・他動詞・サ変').replace(/名·自动3/g,'名詞・自動詞・サ変');
+  return {w:row.word,r:row.reading,cn:row.meaning,pos:localPosToZh(pos),note:row.example || '',tag:'',level:row.level,source:'reference'};
+}
+function dictionaryResult(query, entry, jisho) {
+  return {ok:true,query,matched:entry.w,reading:entry.r,pos:entry.pos,
+    posAlt:jisho?.pos || '',jlpt:entry.level || jisho?.jlpt || '',common:!!jisho?.common,
+    cn:entry.cn,cnFrom:entry.source,en:jisho?.en || [],note:entry.note || '',tag:entry.tag || '',
+    inLocal:true,approx:false,offlineOnly:false};
+}
 
 const JISHO_API = 'https://jisho.org/api/v1/search/words?keyword=';
 const MYMEMORY_API = 'https://api.mymemory.translated.net/get';
 // v2：修复复合词误匹配后升级，避免命中 v1 里存下的错误结果
-const CACHE_KEY = 'jp_lookup_cache_v2';
-const LEGACY_CACHE_KEYS = ['jp_lookup_cache_v1'];
+const CACHE_KEY = 'jp_lookup_cache_v3';
+const LEGACY_CACHE_KEYS = ['jp_lookup_cache_v1','jp_lookup_cache_v2'];
 const CACHE_MAX = 900;
 const CACHE_TTL = 1000 * 60 * 60 * 24 * 14; // 14 天
 
@@ -286,7 +311,7 @@ function pickJishoEntry(list, query) {
     (e.japanese || []).some(j => j.word === query || j.reading === query)
   );
   const entry = exact || list[0];
-  const ja = (entry.japanese || [])[0] || {};
+  const ja = (entry.japanese || []).find(j => j.word === query || j.reading === query) || (entry.japanese || [])[0] || {};
   const sense = (entry.senses || [])[0] || {};
   const levels = (entry.jlpt || [])
     .filter(x => /^jlpt-n\d$/.test(x))
@@ -313,11 +338,15 @@ async function lookupWord(rawWord) {
     .trim();
   if (!word) return { ok: false, error: 'empty' };
 
+  // Exact dictionary entries never depend on machine translation or stale network cache.
+  const exactLocal = localMatch(word);
+  if (exactLocal) return dictionaryResult(word, exactLocal);
+
   const cacheKey = 'w:' + word;
   const cached = await cacheGet(cacheKey);
   if (cached) return cached;
 
-  const local = LOCAL[word] || null;
+  const local = null; // 不把旧词库中的读音别名当作精确词形。
 
   let jisho = null;
   let jishoFailed = false;
@@ -355,19 +384,26 @@ async function lookupWord(rawWord) {
     jishoError = (e && e.message) || 'jisho';
   }
 
-  // 中文：本地词库 → 翻译 Jisho 的英文释义（比直译单词准确得多）→ 兜底直译原词
+  // 只在 Jisho 完全匹配（或经规则还原确认）时使用对应的本地词条。
+  const verified = jisho && jisho.exactMatch && localMatch(jisho.matched, jisho.reading);
+  if (verified) return dictionaryResult(word, verified, jisho);
+
+  // 未命中时，逐条英义翻译，避免把多个词义拼接成一句错误的中文。
   let cn = (local && local.e) ? local.e : '';
   let cnFrom = cn ? 'local' : '';
 
-  if (!cn && jisho && jisho.en && jisho.en.length) {
-    const phrase = jisho.en.slice(0, 3).join('; ');
-    try {
-      const t = cleanZh(await translateText(phrase, 'en', 'zh-CN'));
-      if (looksTranslated(phrase, t)) { cn = t; cnFrom = 'en'; }
-    } catch (e) { /* 忽略 */ }
+  if (!cn && jisho && !approx && jisho.en && jisho.en.length) {
+    const translated = await Promise.all(jisho.en.slice(0, 3).map(async phrase => {
+      try {
+        const t = cleanZh(await translateText(phrase, 'en', 'zh-CN'));
+        return looksTranslated(phrase, t) ? t : '';
+      } catch (_) { return ''; }
+    }));
+    const unique = [...new Set(translated.filter(Boolean))];
+    if (unique.length) { cn = unique.join('；'); cnFrom = 'en'; }
   }
 
-  if (!cn) {
+  if (!cn && !approx) {
     try {
       const t = cleanZh(await translateText(word, 'ja', 'zh-CN'));
       if (looksTranslated(word, t)) { cn = t; cnFrom = 'word'; }

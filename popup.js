@@ -342,9 +342,13 @@ function renderQResult(entry) {
     m.className = 'qmean';
     m.textContent = entry.cn;
     box.appendChild(m);
+    const source = document.createElement('div');
+    source.className = 'qen';
+    source.textContent = entry.cnFrom === 'reference' ? '本地日中参考词库' : entry.inLocal ? '本地词库' : '机器翻译 · 仅供参考';
+    box.appendChild(source);
   }
 
-  if (entry.en && entry.en.length && entry.cnFrom !== 'en') {
+  if (entry.en && entry.en.length) {
     const e = document.createElement('div');
     e.className = 'qen';
     e.textContent = entry.en.slice(0, 3).join('; ');

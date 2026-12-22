@@ -11,7 +11,7 @@
  *   新词最优先；错一次权重 ×8，错六次封顶 ×43；已掌握（lv 5）先不出现。
  *   加权随机（轮盘赌），并从最近 8 个词里排除，避免同一个词连出。
  *
- * 选择题有三类题型：
+ * 抽测包含选择题、主动默写和语境填空：
  *   cn2jp    中文 → 日语（看释义选词）
  *   jp2cn    日语 → 中文（看词选释义）
  *   jp2kana  日语 → 假名（看词选读音）
@@ -69,9 +69,127 @@ const ROUND_MAX = 20;      // 一轮最多题数
 const QUIZ_TYPES = {
   cn2jp:   { short: '中→日',   label: '中文 → 日语', tag: '看中文，选日语词' },
   jp2cn:   { short: '日→中',   label: '日语 → 中文', tag: '看日语词，选中文释义' },
-  jp2kana: { short: '日→假名', label: '日语 → 假名', tag: '看日语词，选读音' }
+  jp2kana: { short: '辨读音', label: '辨读音', tag: '选择正确读音' },
+  kana2jp: { short: '辨字形', label: '辨字形', tag: '看读音，选择词形' },
+  cn2kana: { short: '选假名', label: '选假名', tag: '看中文，选择假名' },
+  audio2jp: { short: '听音选词', label: '听音选词', tag: '听日语，选择词形' },
+  cnWrite: { short: '中→日默写', label: '中文 → 日语默写', tag: '根据中文释义，写出词库里的日语原形' },
+  kanaWrite: { short: '日→假名默写', label: '日语 → 假名默写', tag: '看日语词，写出读音' },
+  contextSelect: { short: '语境选词', label: '例句 / 搭配选词', tag: '根据原有例句或搭配，选择合适的词' },
+  contextWrite: { short: '语境填空', label: '例句 / 搭配填空', tag: '根据原有例句或搭配，填入目标词' }
 };
-const TYPE_ORDER = ['cn2jp', 'jp2cn', 'jp2kana'];
+const TYPE_ORDER = ['cn2jp','jp2cn','jp2kana','kana2jp','cn2kana','audio2jp','cnWrite','kanaWrite','contextSelect','contextWrite'];
+const MIX_TYPES = TYPE_ORDER.filter(t=>!['contextSelect','contextWrite','audio2jp'].includes(t));
+
+/* 原学习网站的辨读音规则：清浊、半浊、促音、拨音、长音。只制造训练用错误读音，不写入词库。 */
+function kanaReading(w) {
+  const r=String(w?.reading || '').normalize('NFKC').trim();
+  return /^[ぁ-ゖァ-ヶー]+$/u.test(r) ? r : '';
+}
+function makeKanaVariants(reading) {
+  const katakana=/^[ァ-ヶー]+$/u.test(reading);
+  const r=normalizeWritten(reading,true), ch=Array.from(r);
+  if(!/^[ぁ-ゖー]+$/u.test(r))return [];
+  const categories=[[],[],[],[]];
+  const seen=new Set([r]);
+  const add=(i,x)=>{
+    if(!/^[ぁ-ゖー]+$/u.test(x)||seen.has(x)||x.length<1||/^[っんぁぃぅぇぉゃゅょー]/u.test(x))return;
+    seen.add(x);
+    categories[i].push(katakana?x.replace(/[ぁ-ゖ]/g,c=>String.fromCharCode(c.charCodeAt(0)+96)):x);
+  };
+  const groups=['かが','きぎ','くぐ','けげ','こご','さざ','しじ','すず','せぜ','そぞ','ただ','ちぢ','つづ','てで','とど','はばぱ','ひびぴ','ふぶぷ','へべぺ','ほぼぽ'];
+  ch.forEach((a,i)=>{
+    const change=(v,k)=>{const x=ch.slice();x[i]=v;add(k,x.join(''));};
+    const group=groups.find(g=>g.includes(a));
+    if(group)for(const b of group)if(b!==a)change(b,0);
+    if(a==='っ'){add(1,ch.filter((_,j)=>i!==j).join(''));change('う',1);}
+    else if(i>0&&/[かきくけこさしすせそたちつてとはひふへほぱぴぷぺぽ]/.test(a)&&ch[i-1]!=='っ') add(1,ch.slice(0,i).join('')+'っ'+ch.slice(i).join(''));
+    if(a==='ん')add(2,ch.filter((_,j)=>i!==j).join(''));
+    else if(a==='い'&&ch.length>=3)change('ん',2);
+    if(a==='う'&&i>0&&/[おこごそぞとどのほぼぽもよろょゅ]/.test(ch[i-1])){change('お',3);add(3,ch.filter((_,j)=>i!==j).join(''));}
+    if(a==='い'&&i>0&&/[えけげせぜてでねへべぺめれ]/.test(ch[i-1])){change('え',3);add(3,ch.filter((_,j)=>i!==j).join(''));}
+    if(a==='ー'&&i>0)add(3,ch.filter((_,j)=>i!==j).join(''));
+  });
+  if(ch.length>=2&&/[おこごそぞとどのほぼぽもよろょ]/.test(ch.at(-1)))add(3,r+'う');
+  // 先从多种错误类别各取一道，避免三个假选项全由同一规则产生。
+  const out=[];
+  const groupsShuffled=shuffleList(categories.map(a=>shuffleList(a))).filter(a=>a.length);
+  while(groupsShuffled.some(a=>a.length))for(const group of groupsShuffled)if(group.length)out.push(group.pop());
+  return out;
+}
+function shuffleList(arr){const a=arr.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+function posDisplay(value){
+  const input=String(value||'').trim();
+  if(!input)return '';
+  return input.split(/[・·／/,，、]/).map(x=>{
+    const s=x.trim();
+    const m=s.match(/^(自|他)?[动動](?:[词詞])?([123])$/);
+    if(m)return (m[1]==='自'?'自動詞':m[1]==='他'?'他動詞':'動詞')+'・'+({'1':'五段','2':'一段','3':'変格'}[m[2]]);
+    return ({'名':'名詞','名词':'名詞','副':'副詞','副词':'副詞','イ形':'形容詞','ナ形':'形容動詞','形容词':'形容詞','形容动词':'形容動詞','自动词':'自動詞','他动词':'他動詞','动词':'動詞','接续词':'接続詞','惯用语':'慣用句'}[s]||s);
+  }).filter(Boolean).join('・');
+}
+function posKind(w){
+  const s=posDisplay(w?.pos);
+  if(/形容動詞|ナ形/.test(s))return 'adj-na';
+  if(/形容詞|イ形/.test(s))return 'adj-i';
+  if(/(?:自|他)?動詞|五段|一段|変格/.test(s)&&!/感動詞|助動詞/.test(s))return 'verb';
+  if(/名詞/.test(s))return 'noun';
+  if(/副詞/.test(s))return 'adverb';
+  return '';
+}
+// 题干与选项使用完整的短释义，不截断词义；完整解释留在答题之后。
+function briefMeaning(w){
+  const full=String(w?.meaning||'').trim().replace(/\s+/g,' ');
+  let depth=0,cur='',parts=[];
+  for(const ch of full){if('（([【「'.includes(ch))depth++;if('）)]】」'.includes(ch))depth=Math.max(0,depth-1);if(depth===0&&'；;，,'.includes(ch)){if(cur.trim())parts.push(cur.trim());cur='';}else cur+=ch;}
+  if(cur.trim())parts.push(cur.trim());
+  if(parts.length<2||full.length<=20)return full;
+  let short=parts[0];if(parts[1]&&short.length+1+parts[1].length<=24)short+='；'+parts[1];
+  return short;
+}
+function readingDistance(a,b){
+  a=Array.from(normalizeWritten(a,true));b=Array.from(normalizeWritten(b,true));
+  let p=Array.from({length:b.length+1},(_,i)=>i);
+  for(let i=1;i<=a.length;i++){const q=[i];for(let j=1;j<=b.length;j++)q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=q;}
+  return p[b.length];
+}
+const isWrittenType = t => ['cnWrite', 'kanaWrite', 'contextWrite'].includes(t);
+
+/* 只使用词库已有例句或搭配；不从解释段编造语境。必须出现唯一一次完整词形。 */
+function contextFor(w) {
+  if (!w || !w.word) return null;
+  const source = String(w.example || w.note || '').split('·')[0].replace(/<\/?[a-z][^>]*>/gi, '').trim();
+  for (const part of source.split(/[／\n]/)) {
+    const s = part.trim();
+    if (!/[ぁ-んァ-ヶ]/u.test(s) || s.length < w.word.length + 2 || s.length > 100) continue;
+    const i = s.indexOf(w.word);
+    if (i < 0 || s.indexOf(w.word, i + w.word.length) >= 0) continue;
+    const before = s.slice(0,i), after = s.slice(i+w.word.length);
+    // 避免看似命中另一个较长汉字词，例如「学校」里的「校」。
+    if ((/[\p{Script=Han}]$/u.test(before) && /^[\p{Script=Han}]/u.test(w.word)) || (/[\p{Script=Han}]$/u.test(w.word) && /^[\p{Script=Han}]/u.test(after))) continue;
+    if (/^[「『“]/.test(s) || /[＝=:：]/.test(s)) continue;
+    return { before, after, source:s };
+  }
+  return null;
+}
+function normalizeWritten(value, kanaOnly = false) {
+  let s = String(value || '').normalize('NFKC').trim();
+  if (kanaOnly) s = s.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
+  return s;
+}
+function writtenAnswer(w,type) { return type === 'kanaWrite' ? w.reading : w.word; }
+function writtenCorrect(w,type,input) {
+  const kanaOnly = type === 'kanaWrite';
+  const a = normalizeWritten(input,kanaOnly);
+  return !!a && a === normalizeWritten(writtenAnswer(w,type),kanaOnly);
+}
+function meaningParts(x) {
+  return String(x||'').normalize('NFKC').toLowerCase().split(/[；;、，,\/]/).map(s=>s.trim()).filter(Boolean);
+}
+function meaningOverlaps(a,b) {
+  const x = meaningParts(a), y = new Set(meaningParts(b));
+  return x.some(v=>y.has(v));
+}
 
 const DEFAULTS = { theme: 'auto', quizType: 'mix' };
 
@@ -152,7 +270,8 @@ function buildDecks() {
         reading: v.reading || '',
         pos: v.pos || '',
         meaning: v.meaning || '',
-        note: '',
+        note: typeof v.note === 'string' ? v.note : '',
+        example: typeof v.example === 'string' ? v.example : '',
         tag: '',
         raw: v
       }))
@@ -183,6 +302,27 @@ function buildDecks() {
     });
   }
 
+  // Independent reference decks. Preserve the old n3 deck ID and progress exactly.
+  const reference = window.JLPT_REFERENCE_DECKS || {};
+  for (const level of ['N3','N2']) {
+    if (!Array.isArray(reference[level])) continue;
+    const core = level === 'N3' ? new Set((list.find(d=>d.id==='n3')?.words || []).map(w=>w.word)) : new Set();
+    const words = reference[level].filter(w=>!core.has(w.word)).map(w=>({
+      id: level.toLowerCase()+':ref:'+w.word,
+      word:w.word,reading:w.reading,pos:w.pos || '',meaning:w.meaning,
+      example:w.example || '',note:w.example ? w.example+'　·　参考例句（WordMaster）' : '',
+      tag:level+' 参考词汇'
+    }));
+    if (!words.length) continue;
+    list.push({
+      id:level==='N3'?'n3-reference':'n2',
+      name:level==='N3'?'N3 扩展参考词库':'N2 参考词库',
+      badge:'来源词表',
+      desc:'词形与读音匹配的分级参考词汇 · 非官方考试范围 · 有原始例句的词支持语境题',
+      words
+    });
+  }
+
   return list;
 }
 
@@ -203,11 +343,11 @@ function ensure(deckId, word) {
   return stats[deckId][word];
 }
 
-function judge(deckId, word, ok, type) {
+function judge(deckId, word, ok, type, hintUsed = false) {
   const s = ensure(deckId, word);
   if (ok) {
     s.r++;
-    s.lv = Math.min(MAX_LV, s.lv + 1);
+    if (!hintUsed) s.lv = Math.min(MAX_LV, s.lv + 1);
   } else {
     s.w++;
     s.lv = Math.max(0, s.lv - 1);
@@ -225,7 +365,11 @@ function judge(deckId, word, ok, type) {
 /* 这个词能不能出这种题 */
 function canType(w, type) {
   if (!w) return false;
-  if (type === 'jp2kana') return !!(w.reading && w.reading !== w.word);
+  if (type === 'contextWrite' || type === 'contextSelect') return !!(w.meaning && contextFor(w));
+  if (type === 'jp2kana') return !!(kanaReading(w)&&/[\p{Script=Han}々]/u.test(w.word));
+  if (type === 'kanaWrite' || type === 'kana2jp') return !!(kanaReading(w)&&/[\p{Script=Han}々]/u.test(w.word));
+  if (type === 'cn2kana') return !!(kanaReading(w)&&w.meaning);
+  if (type === 'audio2jp') return !!(kanaReading(w)&&window.speechSynthesis);
   return !!(w.meaning && String(w.meaning).trim());
 }
 
@@ -236,9 +380,9 @@ function typesInDeck(deck) {
 }
 
 function optionText(w, type) {
-  if (type === 'cn2jp') return w.word;
-  if (type === 'jp2kana') return w.reading;
-  return w.meaning;
+  if (['cn2jp','contextSelect','kana2jp','audio2jp'].includes(type)) return w.word;
+  if (['jp2kana','cn2kana'].includes(type)) return w.reading;
+  return briefMeaning(w);
 }
 
 /* 出题权重：掌握等级低 + 错得多 → 权重高 */
@@ -440,7 +584,7 @@ function renderDeck() {
         <div class="wline">
           <span class="ww">${esc(w.word)}</span>
           ${w.reading && w.reading !== w.word ? `<span class="wrd">${esc(w.reading)}</span>` : ''}
-          ${w.pos ? `<span class="wpos">${esc(w.pos)}</span>` : ''}
+          ${w.pos ? `<span class="wpos">${esc(posDisplay(w.pos))}</span>` : ''}
         </div>
         <div class="wm">${esc(w.meaning)}</div>
         ${lvDots(deck.id, w.word)}
@@ -476,6 +620,7 @@ function paintTypeChips() {
 
   const btn = $('qChoice');
   if (btn) btn.disabled = !usable.length;
+  const more=$('moreTypes'); if(more&&more.querySelector('.chip.on'))more.open=true;
 }
 
 async function setQuizType(t) {
@@ -502,7 +647,7 @@ function openSheet(w) {
       <div class="qword">${esc(w.word)}</div>
       ${w.reading && w.reading !== w.word ? `<div class="qread">${esc(w.reading)}</div>` : ''}
       <div class="wline" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
-        ${w.pos ? `<span class="wpos">${esc(w.pos)}</span>` : ''}
+        ${w.pos ? `<span class="wpos">${esc(posDisplay(w.pos))}</span>` : ''}
         ${w.tag ? `<span class="wpos" style="background:transparent;color:var(--dim)">${esc(w.tag)}</span>` : ''}
       </div>
       <div class="qmean">${esc(w.meaning || '（没有释义）')}</div>
@@ -571,7 +716,13 @@ function quizPool() {
     if (typed.length) list = typed;
   }
 
-  const fresh = list.filter(w => peek(deck.id, w.word).lv < MAX_LV);
+  const fresh = list.filter(w => {
+    const s=peek(deck.id,w.word);
+    if (s.lv < MAX_LV) return true;
+    if (quiz.mode !== 'choice') return false;
+    const types=quiz.type && quiz.type!=='mix'?[quiz.type]:MIX_TYPES;
+    return types.some(t=>(isWrittenType(t)||['kana2jp','cn2kana'].includes(t))&&canType(w,t)&&!(s.k&&s.k[t]&&(s.k[t].r+s.k[t].w)>0));
+  });
   return fresh.length ? fresh : list;   // 全掌握了就循环复习
 }
 
@@ -603,6 +754,17 @@ function buildOptions(answer, deck, type) {
   const right = optionText(answer, type);
   if (!right) return [];
 
+  if(type==='jp2kana'){
+    const known=new Set([right,...[...decks,deck].flatMap(d=>d.words.filter(w=>w.word===answer.word).map(w=>w.reading))].map(x=>normalizeWritten(x,true)));
+    const variants=makeKanaVariants(right).filter(v=>!known.has(normalizeWritten(v,true)));
+    const picked=variants.slice(0,3);
+    if(picked.length<3){
+      const candidates=deck.words.filter(w=>kanaReading(w)&&w.word!==answer.word&&!known.has(normalizeWritten(w.reading,true))&&readingDistance(right,w.reading)<=2)
+        .sort((a,b)=>readingDistance(right,a.reading)-readingDistance(right,b.reading));
+      for(const v of candidates.map(w=>w.reading)){if(picked.length>=3)break;if(!picked.some(x=>normalizeWritten(x,true)===normalizeWritten(v,true)))picked.push(v);}
+    }
+    return shuffleList([{text:right,right:true},...picked.map(text=>({text,right:false}))]);
+  }
   const seenText = new Set([right]);
   const pool = deck.words.filter(w => {
     if (w.word === answer.word) return false;
@@ -610,13 +772,13 @@ function buildOptions(answer, deck, type) {
     const t = optionText(w, type);
     if (!t || seenText.has(t)) return false;
     // 释义一样、读音一样，选它也算对，不能当干扰项
-    if (type === 'cn2jp' && w.meaning === answer.meaning) return false;
-    if (type === 'jp2kana' && w.reading === answer.reading) return false;
+    if (['cn2jp','jp2cn','contextSelect','cn2kana'].includes(type) && (meaningOverlaps(w.meaning,answer.meaning)||briefMeaning(w)===briefMeaning(answer))) return false;
+    if (['kana2jp','audio2jp','cn2kana'].includes(type) && normalizeWritten(w.reading,true)===normalizeWritten(answer.reading,true)) return false;
     return true;
   });
 
-  const near = pool.filter(w => (w.pos && w.pos === answer.pos) || (w.tag && w.tag === answer.tag));
-  const far = pool.filter(w => near.indexOf(w) < 0);
+  const near = pool.filter(w => posKind(w) && posKind(w)===posKind(answer));
+  const far = pool.filter(w => !near.includes(w));
 
   const shuffle = (arr) => {
     const a = arr.slice();
@@ -637,8 +799,10 @@ function buildOptions(answer, deck, type) {
       picked.push(w);
     }
   };
-  take(near);
-  take(far);
+  if (['kana2jp','audio2jp','cn2kana'].includes(type)) {
+    const ranked=shuffleList(pool).map(w=>({w,d:readingDistance(answer.reading,w.reading)})).sort((a,b)=>a.d-b.d).map(x=>x.w);
+    for(const w of ranked){if(picked.length>=3)break;const t=optionText(w,type);if(seenText.has(t))continue;seenText.add(t);picked.push(w);}
+  } else { take(near); take(far); }
 
   const opts = picked.map(w => ({ text: optionText(w, type), right: false }));
   opts.push({ text: right, right: true });
@@ -654,11 +818,11 @@ function typeWeight(deckId, word, type) {
 
 /* 给某道题挑一个题型（混合模式） */
 function pickTypeFor(w, deck) {
-  const types = TYPE_ORDER.filter(t => canType(w, t) && buildOptions(w, deck, t).length >= 2);
+  const types = MIX_TYPES.filter(t => canType(w, t) && (isWrittenType(t) || buildOptions(w, deck, t).length >= 2));
   if (!types.length) return null;
 
   let total = 0;
-  const ws = types.map(t => { const x = typeWeight(quiz.deckId, w.word, t); total += x; return x; });
+  const ws = types.map(t => { const x = typeWeight(quiz.deckId, w.word, t) * (t==='jp2kana'&&/^[\p{Script=Han}々]{2,}$/u.test(w.word)?3:1); total += x; return x; });
   let r = Math.random() * total;
   for (let i = 0; i < types.length; i++) {
     r -= ws[i];
@@ -728,7 +892,7 @@ function startQuiz(deckId, mode, opt) {
   }
 
   const label = mode === 'choice'
-    ? '选择题 · ' + (type === 'mix' ? '混合题型' : QUIZ_TYPES[type].label)
+    ? '词汇训练 · ' + (type === 'mix' ? '混合题型' : QUIZ_TYPES[type].label)
     : '翻卡片';
   const extra = quiz.single ? ` · 只练「${quiz.single}」`
     : quiz.scope === 'wrong' ? ' · 只练错过的' : '';
@@ -763,6 +927,8 @@ function nextCard() {
   quiz.curType = null;
   quiz.flipped = false;
   quiz.judged = false;
+  quiz.hintUsed = false;
+  quiz.opts = [];
 
   if (quiz.mode === 'choice') renderChoice();
   else renderFlip();
@@ -799,7 +965,7 @@ function renderFlip() {
             ${w.note ? `<div class="qnote">${noteHtml(w.note)}</div>` : ''}
           </div>
           <div class="flipnote">
-            <span>${esc(w.pos || w.tag || '')}</span>
+            <span>${esc(posDisplay(w.pos) || w.tag || '')}</span>
             <span>记住了吗</span>
           </div>
         </div>
@@ -849,20 +1015,21 @@ function flipCard() {
 /* ---------- 抽测：选择题 ---------- */
 
 /* 题干下的小标签：词性 + 分类，分类里已经含词性时就去重 */
-function typeMeta(w) {
-  const pos = (w.pos || '').trim();
-  const tag = (w.tag || '').trim();
-  if (!pos) return tag;
-  if (tag && tag.indexOf(pos) >= 0) return tag;
-  return tag ? pos + ' · ' + tag : pos;
-}
+function typeMeta(w) { return posDisplay(w.pos); }
 
 /* 题干：中文题型给释义，日语题型给词（假名题不能露读音） */
 function renderPrompt(w, type) {
-  if (type === 'cn2jp') {
+  if(type==='audio2jp')return '<div class="qwordbox"><button id="replayQuestion" class="btn primary" type="button">▶ 听读音</button><div class="qmeta">不显示文字</div></div>';
+  if(type==='kana2jp')return '<div class="qwordbox"><div class="qword">'+esc(w.reading)+'</div><div class="qmeta">'+esc(briefMeaning(w))+'</div></div>';
+  if (type === 'contextSelect') {
+    const ctx=contextFor(w);
+    if(!ctx) return '';
+    return '<div class="qwordbox"><div class="cloze">' + esc(ctx.before) + '<span class="clozeBlank">＿＿＿</span>' + esc(ctx.after) + '</div><div class="qmeta">词义：' + esc(briefMeaning(w)) + '</div></div>';
+  }
+  if (type === 'cn2jp' || type === 'cn2kana') {
     return `
       <div class="qwordbox cn">
-        <div class="qcn">${esc(w.meaning)}</div>
+        <div class="qcn">${esc(briefMeaning(w))}</div>
         ${typeMeta(w) ? `<div class="qmeta">${esc(typeMeta(w))}</div>` : ''}
       </div>`;
   }
@@ -888,6 +1055,7 @@ function renderChoice() {
   let type = quiz.type;
   if (type === 'mix' || !type) type = pickTypeFor(w, deck);
   if (!type) { degradeToFlip('这个词没有能出的题型，已切到翻卡片'); return; }
+  if (isWrittenType(type)) { quiz.curType = type; renderWritten(); return; }
 
   const opts = buildOptions(w, deck, type);
   // 词库太小凑不出两个选项时，退回翻卡片
@@ -897,7 +1065,7 @@ function renderChoice() {
   quiz.opts = opts;
   quiz.choice = null;
 
-  const optClass = type === 'jp2cn' ? 'opt' : (type === 'jp2kana' ? 'opt kana' : 'opt jp');
+  const optClass = type === 'jp2cn' ? 'opt' : (['jp2kana','cn2kana'].includes(type) ? 'opt kana' : 'opt jp');
 
   const body = $('qbody');
   body.innerHTML = `
@@ -915,6 +1083,62 @@ function renderChoice() {
   body.querySelectorAll('.opt').forEach(b => {
     b.addEventListener('click', () => choose(Number(b.dataset.i)));
   });
+  if(type==='audio2jp'){ const play=()=>speakJa(w.reading); $('replayQuestion').addEventListener('click',play); play(); }
+}
+
+/* 主动回忆题的独立输入界面；日语输入法正在选字时绝不触发答题。 */
+function renderWritten() {
+  const w = quiz.cur, type = quiz.curType;
+  const ctx = type === 'contextWrite' ? contextFor(w) : null;
+  const prompt = ctx
+    ? '<div class="qwordbox"><div class="cloze">' + esc(ctx.before) + '<span class="clozeBlank">＿＿＿</span>' + esc(ctx.after) + '</div><div class="qmeta">词义：' + esc(briefMeaning(w)) + '</div></div>'
+    : renderPrompt(w, type === 'cnWrite' ? 'cn2jp' : 'jp2kana');
+  const body = $('qbody');
+  body.innerHTML = `
+    <div class="qtype">${QUIZ_TYPES[type].tag}</div>${prompt}
+    <form id="writeForm" class="writeform">
+      <label for="writeInput">${type === 'kanaWrite' ? '输入假名读音' : '输入日语原形（按词库字形）'}</label>
+      <input id="writeInput" lang="ja" type="text" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="${type === 'kanaWrite' ? '例：なつかしい' : '例：懐かしい'}">
+      <div id="writeHint" class="writehint" aria-live="polite"></div>
+      <div class="actions"><button class="btn ghost" id="writeHintBtn" type="button">给首字</button><button class="btn ghost" id="writeSkip" type="button">不会 / 看答案</button><button class="btn primary" id="writeSubmit" type="submit">判定</button></div>
+    </form><div class="verdict" id="verdict"></div>`;
+  const input = $('writeInput');
+  let composing = false;
+  input.addEventListener('compositionstart',()=>{ composing = true; });
+  input.addEventListener('compositionend',()=>{ composing = false; });
+  $('writeForm').addEventListener('submit', e => {
+    e.preventDefault();
+    if (!composing && input.value.trim()) submitWritten(input.value);
+  });
+  $('writeSkip').addEventListener('click',()=>{ if (!composing) submitWritten(''); });
+  $('writeHintBtn').addEventListener('click',()=>{
+    if (quiz.judged) return;
+    quiz.hintUsed = true;
+    const chars = Array.from(writtenAnswer(w,type));
+    $('writeHint').textContent = '提示：' + chars[0] + '…（使用提示后答对不提升掌握等级）';
+    $('writeHintBtn').disabled = true;
+    input.focus();
+  });
+  if (window.matchMedia && window.matchMedia('(hover:hover) and (pointer:fine)').matches) input.focus();
+}
+function submitWritten(value) {
+  if (!quiz || quiz.judged || !isWrittenType(quiz.curType)) return;
+  const w=quiz.cur, type=quiz.curType, correct=writtenCorrect(w,type,value);
+  quiz.judged=true;
+  const result = writtenAnswer(w,type);
+  $('writeInput').disabled=true;
+  for(const id of ['writeHintBtn','writeSkip','writeSubmit']) $(id).disabled=true;
+  quiz.opts=[{text:result,right:true}];
+  answer(correct);
+  renderVerdict(correct,0);
+  const v=$('verdict');
+  const main=v.querySelector('.vmain');
+  if (main) main.textContent = correct ? '正确：' + result + (quiz.hintUsed ? '（使用提示）' : '') : '正解：' + result;
+  const details=document.createElement('div');
+  details.className='writefeedback';
+  details.textContent=value ? '你的答案：'+value : '本题跳过';
+  v.querySelector('.vtext').appendChild(details);
+  // 完整释义、例句已经在 verdictSub 中展示，不重复堆叠。
 }
 
 function degradeToFlip(msg) {
@@ -925,7 +1149,7 @@ function degradeToFlip(msg) {
 }
 
 function choose(i) {
-  if (!quiz || quiz.judged) return;
+  if (!quiz || quiz.judged || isWrittenType(quiz.curType)) return;
   const opt = quiz.opts[i];
   if (!opt) return;
 
@@ -949,9 +1173,7 @@ function choose(i) {
  *   中→日 补读音、日→中 补提示、日→假名 补释义 */
 function verdictSub(w) {
   const reading = w.reading && w.reading !== w.word ? `（${esc(w.reading)}）` : '';
-  if (quiz.curType === 'jp2kana') return esc(w.word) + reading + (w.meaning ? ` · ${esc(w.meaning)}` : '');
-  if (quiz.curType === 'jp2cn') return w.note ? noteHtml(w.note) : '';
-  return esc(w.word) + reading;
+  return esc(w.word) + reading + (w.meaning ? ' · ' + esc(w.meaning) : '') + (w.note ? '<br>'+noteHtml(w.note) : '');
 }
 
 function renderVerdict(ok, rightIdx) {
@@ -978,7 +1200,7 @@ function answer(ok) {
   const w = quiz.cur;
   const type = quiz.mode === 'choice' ? quiz.curType : null;
 
-  judge(quiz.deckId, w.word, ok, type);
+  judge(quiz.deckId, w.word, ok, type, quiz.hintUsed);
 
   quiz.seen++;
   if (ok) quiz.right++;
@@ -1101,6 +1323,8 @@ function importVocab() {
           reading: String(x.reading || x.kana || '').trim(),
           pos: String(x.pos || '').trim(),
           meaning: String(x.meaning || x.cn || x.e || '').trim(),
+          example: typeof x.example === 'string' ? x.example.trim() : '',
+          note: typeof x.note === 'string' ? x.note.trim() : '',
           createdAt: x.createdAt || Date.now()
         }))
         .filter(x => x.word);
@@ -1182,6 +1406,14 @@ function bind() {
       return;
     }
     if (!$('v-quiz').hidden && quiz) {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (isWrittenType(quiz.curType)) {
+        // 输入框里的数字、空格、回车交给 IME 和表单；答完才能用回车进入下一题。
+        if (quiz.judged && (e.key === 'Enter' || e.code === 'Space') && !e.target.closest('button')) {
+          e.preventDefault(); const next=$('verdict')?.querySelector('[data-a="next"]'); if(next) next.click();
+        }
+        return;
+      }
       if (e.code === 'Space' || e.key === 'Enter') {
         e.preventDefault();
         if (quiz.mode === 'choice') {

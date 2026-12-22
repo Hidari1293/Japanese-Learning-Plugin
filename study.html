@@ -49,16 +49,25 @@
       <span class="sub" id="dsub"></span>
     </div>
     <div class="typebar">
-      <span class="tlabel">选择题型</span>
+      <span class="tlabel">训练题型</span>
       <div class="chips" id="qtypes">
-        <button class="chip on" data-t="mix" type="button">混合</button>
-        <button class="chip" data-t="cn2jp" type="button">中文 → 日语</button>
-        <button class="chip" data-t="jp2cn" type="button">日语 → 中文</button>
-        <button class="chip" data-t="jp2kana" type="button">日语 → 假名</button>
+        <button class="chip on" data-t="mix" type="button">混合练习</button>
+        <button class="chip" data-t="jp2kana" type="button">辨读音</button>
+        <button class="chip" data-t="jp2cn" type="button">选词义</button>
+        <button class="chip" data-t="cn2jp" type="button">中→日</button>
+        <button class="chip" data-t="kana2jp" type="button">辨字形</button>
+        <button class="chip" data-t="cnWrite" type="button">默写</button>
+        <details id="moreTypes" class="more-types"><summary>更多</summary><div class="chips">
+          <button class="chip" data-t="cn2kana" type="button">看义选假名</button>
+          <button class="chip" data-t="kanaWrite" type="button">默写假名</button>
+          <button class="chip" data-t="audio2jp" type="button">听音选词</button>
+          <button class="chip" data-t="contextSelect" type="button">语境选词</button>
+          <button class="chip" data-t="contextWrite" type="button">语境填空</button>
+        </div></details>
       </div>
       <span class="grow"></span>
       <button class="btn" id="qFlip" type="button">翻卡片抽测</button>
-      <button class="btn primary" id="qChoice" type="button">选择题抽测</button>
+      <button class="btn primary" id="qChoice" type="button">开始抽测</button>
     </div>
     <div class="toolbar">
       <div class="chips" id="filters">
@@ -99,6 +108,7 @@
 </div>
 
 <script src="deck-n3.js"></script>
+<script src="deck-reference.js"></script>
 <script src="study.js"></script>
 </body>
 </html>

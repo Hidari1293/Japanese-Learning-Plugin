@@ -4,6 +4,7 @@
 
 > A zero-dependency, build-free Chrome extension for reading Japanese: select a word to see its reading, part of speech and Chinese gloss, translate whole sentences in place, and turn saved words into weighted flashcards and quizzes.
 
+![Version](https://img.shields.io/badge/version-1.7.0-3679aa)
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-2f6b52)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-2f6b52)
 ![Build](https://img.shields.io/badge/build-none-2f6b52)
@@ -17,13 +18,13 @@ Most selection tools on the browser stop at the lookup: a definition appears, th
 
 - **Look up** — selecting Japanese opens a card with the reading, part of speech, JLPT level and Chinese gloss. Select a sentence instead and the card returns a translation plus segmentation, where every token stays clickable, so the reading is never interrupted.
 - **Keep** — a single click on the card saves the word with its form, reading, part of speech and gloss intact; nothing has to be copied a second time.
-- **Review** — the built-in study page draws questions by mastery level and miss count, offering flashcards and three multiple-choice types (Chinese → Japanese, Japanese → Chinese, Japanese → kana), carrying a word from "looked up" to "learned".
+- **Review** — the built-in study page draws questions by mastery level and miss count, offering flashcards and ten practice modes (including similar-reading discrimination, spelling and recall), carrying a word from "looked up" to "learned".
 
 ```
-select ─▶ card (reading / POS / gloss / sentence translation) ─▶ vocabulary list ─▶ study (flip cards · three quiz types)
+select ─▶ card (reading / POS / gloss / sentence translation) ─▶ vocabulary list ─▶ study (flip cards · ten practice modes)
 ```
 
-The engineering stays deliberately plain: Manifest V3 and vanilla JavaScript, no framework, no build step, no runtime dependencies — clone it and load it. A local 564-word dictionary answers common words with zero latency, and both fallback lookups (Jisho, MyMemory) work without an API key.
+The engineering stays deliberately plain: Manifest V3 and vanilla JavaScript, no framework, no build step, no runtime dependencies — clone it and load it. The original local dictionary and N2/N3 Japanese–Chinese reference decks enable exact-form offline lookup, and both fallback lookups (Jisho, MyMemory) work without an API key.
 
 ![Lookup card](docs/screenshot-card.png)
 
@@ -66,9 +67,10 @@ The engineering stays deliberately plain: Manifest V3 and vanilla JavaScript, no
 **Vocabulary list + quizzing**
 
 - One click on the card saves the word; the popup can list, delete, and export it as JSON
-- A bundled 220-word JLPT N3 deck sits alongside your own list
-- Two study modes: **flashcards** (self-assessed "knew it / didn't") and **multiple choice** (four options, keys `1`–`4`)
-- Three multiple-choice types: **Chinese → Japanese** (pick the word), **Japanese → Chinese** (pick the gloss), **Japanese → kana** (pick the reading); lock one or mix all three at random
+- The original N3 deck (220 words), supplementary N3 deck (1,292 words), N2 reference deck (1,274 words) and your own list track progress independently
+- Two study entry points: **flashcards** and **quizzing**, with both multiple-choice (keys 1–4) and written recall
+- Core question types: **Chinese → Japanese** (pick the word), **Japanese → Chinese** (pick the gloss), **Japanese → kana** (pick the reading); lock one or mix all three at random
+- **Active recall**: type the Japanese dictionary form from a Chinese gloss, type the kana reading, or complete a cloze from an existing example or collocation. Mixed practice includes these modes. No generated or invented example data; first-character hints do not increase mastery.
 - Every word tracks a mastery level (0–5) and a right/wrong record, so weak words surface more often; right/wrong is also tracked per **question type**, so a mixed round leans toward the types you keep failing
 - Filter the deck by "needs review / missed / mastered", or search by reading and gloss
 
@@ -84,7 +86,7 @@ Deck list → single deck: progress ring, mastered, missed, accuracy, and a 5-ba
 | --- | --- |
 | ![Decks](docs/screenshot-decks.png) | ![Word list](docs/screenshot-wordlist.png) |
 
-Quizzing comes in two shapes: self-assessed flashcards, or multiple choice with three question types you can lock or mix.
+Choose self-assessed flashcards or ten practice modes; select a mode or mix eligible common modes.
 
 | Flashcards: reveal, then self-assess | Multiple choice · Japanese → Chinese |
 | --- | --- |
@@ -161,21 +163,28 @@ A few deliberate choices:
 - A round is 10–20 questions depending on how many words are available, ending with an accuracy figure and the words you missed; clicking a missed word drills it alone
 - Filter the deck to "missed" before starting and the round covers only your mistakes
 
-### The three question types
+### Ten practice modes
 
-Flashcards always ask "see the word, recall the meaning" and are self-assessed; the type selector applies to multiple choice only.
+Flashcards always ask "see the word, recall the meaning" and are self-assessed; the type selector controls the other practice modes.
 
 | Type | Prompt | Options | Requires |
 | --- | --- | --- | --- |
 | Chinese → Japanese | Chinese gloss (with a POS tag) | Four Japanese words | Gloss |
 | Japanese → Chinese | Japanese word + reading | Four Chinese glosses | Gloss |
-| Japanese → kana | Japanese word (**reading hidden**) | Four kana readings | Reading |
+| Japanese → kana | Japanese word (**reading hidden**) | Four similar kana readings | Reading |
+| Kana → spelling | Kana | Four written forms | Kanji and reading |
+| Meaning → kana | Chinese gloss | Four readings | Gloss and reading |
+| Audio → spelling | Spoken Japanese | Four written forms | Browser speech |
+| Written Japanese | Chinese gloss | Type the word | Gloss |
+| Written kana | Japanese word | Type the reading | Kanji and reading |
+| Context choice | Existing example with blank | Four written forms | Example |
+| Context recall | Existing example with blank | Type the word | Example |
 
 The pool is filtered by type before a round starts: **Japanese → kana** keeps only words whose reading differs from their spelling, so a round can't degrade into flashcards halfway through.
 
 Distractors prefer words of the same part of speech or category (quiz a verb and the options are mostly verbs), and any option that would also count as correct is dropped — identical glosses and homophones never make it into the list.
 
-In **mixed** mode the type is itself drawn by weight, so a type you keep failing shows up more often, with a small bonus for types you haven't tried yet to guarantee coverage:
+In **mixed** mode the type is itself drawn by weight, so a type you keep failing shows up more often, with a small bonus for types you haven't tried yet to encourage varied practice. Audio and context modes are available separately under More:
 
 ```
 typeWeight = 1 + min(missesForThisType, 5) × 2 + (neverAttempted ? 1.5 : 0)
@@ -199,11 +208,11 @@ A lookup falls back through three stages — local dictionary, dictionary API, t
 ```
 selection
   │  normalize: collapse whitespace, cap length
-  ├─▶ local dictionary (564 entries, hash index)    hit ─▶ card renders, no network
+  ├─▶ original dictionary → exact N2/N3 reference entries    hit ─▶ card renders, no network
   │
   └─▶ miss
         ├─ Jisho (JMdict)   → reading / POS / JLPT level / English gloss
-        └─ MyMemory         → Chinese gloss / sentence translation (runs in parallel)
+        └─ MyMemory         → per-sense machine translation (reference only) / sentence translation
 ```
 
 The two remote calls fail independently: if either times out or is rate-limited, only the fields it owns degrade (a missing Chinese gloss leaves the English one in place) while the card's structure and behaviour stay intact, so a single failing service never blanks the panel.
@@ -276,8 +285,11 @@ The exported vocabulary file shares its format with the main app's `词库.json`
 ├── content.js          Page layer: selection detection, card UI (Shadow DOM)
 ├── dict-local.js       Offline dictionary (564 words)
 ├── popup.html/css/js   Toolbar popup: lookup box, settings, vocabulary list, study entry point
-├── study.html/css/js   Study page: deck list / word list / flashcards / three quiz types / summary
-├── deck-n3.js          Bundled N3 deck (220 words, generated from deck-n3.json)
+├── study.html/css/js   Study page: deck list / word list / flashcards / ten practice modes / summary
+├── deck-n3.js          Original N3 deck (220 words)
+├── deck-reference.js   N3 supplementary and N2 Japanese–Chinese reference decks
+├── DECK_SOURCES.md     Data provenance and third-party licenses
+├── CHANGELOG.md        Version history
 ├── icons/              Icons
 ├── docs/               Screenshots used in the READMEs
 └── preview/            Preview and self-test pages, usable without installing
@@ -318,7 +330,7 @@ The **自检** (self-check) link at the bottom right of the popup runs four chec
 
 | Check | Healthy output | When it fails |
 | --- | --- | --- |
-| Background | `正常 · v1.5.1 · 本地词库 564 词` | `没有响应` means the service worker never started — hit the reload button on the extension card at `chrome://extensions` |
+| Background | `正常 · v1.7.0 · 本地词库 564 词` | `没有响应` means the service worker never started — hit the reload button on the extension card at `chrome://extensions` |
 | Current page | `划词脚本在运行` | `没有划词脚本` means the page yields no selection: Chrome's built-in PDF viewer, `chrome://` pages, or a tab opened before the extension was installed |
 | Jisho | `HTTP 200 · N 条` | A 403 usually means the network rewrote the User-Agent or an intermediary blocked the request; retry on another network |
 | MyMemory | `HTTP 200 · <translation>` | `MYMEMORY WARNING` means the anonymous quota is exhausted; Chinese glosses degrade to English only |
@@ -328,25 +340,25 @@ The card distinguishes its three failure modes as well — *no such word*, *no A
 Two things worth knowing:
 
 - **Refresh the tab after reloading the extension.** Scripts in an already-open page lose their channel to the new background process, and every lookup fails until the tab is refreshed. The card says `扩展后台没有响应` in that case.
-- **The offline dictionary covers 564 words.** Everything else depends on the network, so offline use is limited to those entries.
+- **Offline lookups** cover exact forms in the original dictionary and N2/N3 reference decks. Other forms and sentence translation require network access. Self-check displays the original index count.
 
 ## Known limitations
 
 - **Coverage**: personal names, proper nouns and invented fictional words are mostly missing — try a shorter query
-- **Network**: Jisho and MyMemory are hosted outside mainland China and are occasionally slow or unreachable from some networks; the local 564-word dictionary keeps working offline
+- **Network**: Jisho and MyMemory are hosted outside mainland China and are occasionally slow or unreachable from some networks; exact local dictionary hits keep working offline
 - **MyMemory rate limit**: roughly 5000 words per day anonymously, beyond which responses degrade to English glosses only
 - **Pages with no selectable text** (the extension cannot read a selection — a platform constraint, not an implementation defect): Chrome's built-in PDF viewer, canvas-rendered pages (Google Docs, image-based sites), Japanese inside images (needs OCR), text with `user-select: none`, and `chrome://` pages
-- **Machine translation quality**: long Chinese/Japanese sentences go through MyMemory, and complex written Japanese comes out stiff; per-word glosses are far more reliable than full-sentence output
+- **Machine translation quality**: long Chinese/Japanese sentences go through MyMemory, and complex written Japanese comes out stiff; unmatched word glosses may also be wrong; English glosses remain available, and reference entries have not been individually human-reviewed
 - Words are de-duplicated by surface form, so homographs with different meanings (e.g. `かける`) are stored only once
 
 ## Privacy
 
-No data collection, no telemetry, no third-party analytics. Only the words you actively select or type are sent to Jisho and MyMemory for lookup; the vocabulary list and study records stay in your local `chrome.storage.local`.
+No data collection, no telemetry, no third-party analytics. Only actively selected or entered text and required English glosses are sent to Jisho and MyMemory on local misses or sentence translation; the vocabulary list and study records stay in your local `chrome.storage.local`.
 
 ## Roadmap
 
 - [ ] Group the vocabulary list by tag or source page
-- [ ] Audio-based and handwritten recall modes
+- [x] Audio-based and typed recall modes
 - [ ] Anki / CSV import
 - [ ] Optional LLM-assisted explanations (bring your own key) for long sentences and nuance
 - [ ] Languages beyond Japanese — architecturally it's just another dictionary and segmentation rule set
@@ -357,10 +369,20 @@ Dictionary data from [Jisho](https://jisho.org) (JMdict); translations from [MyM
 
 ## License
 
-This project is proprietary software. Copyright is held by the author, and all rights are reserved. The source code is published for viewing and educational reference only.
+The project software is proprietary. Third-party reference data is subject to the separately documented upstream license declarations in [DECK_SOURCES.md](DECK_SOURCES.md), not the proprietary restrictions below. Copyright is held by the author, and all rights are reserved. The source code is published for viewing and educational reference only.
 
 **Permitted**: downloading and using the original, unmodified version for personal, non-commercial purposes.
 
 **Prohibited without prior written permission from the copyright holder**: modifying the software or creating derivative works based on it; copying, redistributing or republishing the source code or substantial portions of it; commercial use, sale or commercial redistribution; distributing modified or derivative versions.
 
 All rights not expressly granted are reserved by the copyright holder. See [LICENSE](LICENSE) for the full terms.
+
+
+## N2 and N3 reference decks
+
+The original N3 deck and study history are unchanged. N3 supplementary and N2 reference decks use the same ten practice modes with independent progress. Context modes require a usable example. See [data provenance](DECK_SOURCES.md).
+
+
+### v1.7.0 Direct Japanese–Chinese lookup
+
+Exact local dictionary forms and N2/N3 reference glosses take priority. Online fallback translates English glosses separately and labels machine translations as reference only, retaining the source English. A new lookup cache version avoids stale mistranslations without clearing vocabulary or study progress. Sentence translation is unchanged; the reference data is not individually human-reviewed. See [data provenance and license notices](DECK_SOURCES.md) and [version history](CHANGELOG.md).

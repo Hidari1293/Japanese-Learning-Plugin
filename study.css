@@ -822,3 +822,24 @@ html[data-theme="dark"] .btn.primary { color: #141814; }
     animation-duration: .001ms !important;
   }
 }
+
+/* 主动回忆训练：保持原本米纸和松绿视觉主题 */
+.writeform{display:grid;gap:12px;max-width:620px;margin:18px auto 8px;}
+.writeform label{font-weight:600;color:var(--ink);font-size:14px;}
+.writeform input{width:100%;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);padding:14px 16px;font-family:var(--serif);font-size:clamp(19px,4vw,26px);line-height:1.5;}
+.writeform input:focus{outline:2px solid var(--accent);outline-offset:2px;}
+.writeform input:disabled{opacity:.8;}
+.writeform .actions{flex-wrap:wrap;gap:8px;justify-content:flex-end;}
+.writehint{font-size:13px;color:var(--dim);min-height:1em;}
+.cloze{font-size:clamp(22px,5vw,32px);font-family:var(--serif);line-height:1.8;overflow-wrap:anywhere;}
+.clozeBlank{color:var(--accent);border-bottom:2px solid var(--accent);margin:0 .15em;}
+.writefeedback{color:var(--dim);font-size:13px;margin-top:4px;overflow-wrap:anywhere;}
+@media(max-width:560px){.writeform .actions{justify-content:stretch;}.writeform .actions .btn{flex:1;}}
+
+/* 清爽的核心题型选择：其余模式在“更多”内。 */
+.more-types{display:inline-block;align-self:center;max-width:100%;min-width:0}
+.more-types summary{cursor:pointer;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--dim);padding:5px 12px;list-style:none;white-space:nowrap;font-size:13px}
+.more-types summary::-webkit-details-marker{display:none}
+.more-types[open]{width:100%}.more-types[open] summary{display:inline-block;margin-bottom:8px}
+.more-types .chips{flex-wrap:wrap}
+.qwordbox .qmeta{font-size:13px;letter-spacing:0}
